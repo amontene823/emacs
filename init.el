@@ -97,6 +97,10 @@
 
 (setq user-full-name "Angelo Montenegro"
       user-mail-address "amontene823@gmail.com")
+;; Third-party packages may lack an Emacs 31 lexical-binding cookie.
+;; Keep other file warnings visible, including after Straight rebuilds.
+(with-eval-after-load 'warnings
+  (add-to-list 'warning-suppress-log-types '(files missing-lexbind-cookie)))
 ;; dont pop up the warnings buffer during async native compilation
 (setq native-comp-async-report-warnings-errors 'silent)
 ;; quit emacs directly, even if there are running processes
@@ -338,7 +342,13 @@
   :ensure-system-package
   ((codex-acp . "npm install -g --prefix ~/.local @agentclientprotocol/codex-acp"))
   :init
-  (setq agent-shell-prefer-viewport-interaction nil)
+  (setq agent-shell-prefer-viewport-interaction nil
+        ;; WSL has no accessible logind sleep inhibitor over D-Bus.
+        agent-shell-inhibit-system-sleep
+        (not (and (eq system-type 'gnu/linux)
+                  (or (getenv "WSL_DISTRO_NAME")
+                      (getenv "WSL_INTEROP")
+                      (getenv "WSLENV")))))
   :config
   (setq agent-shell-openai-authentication
         (agent-shell-openai-make-authentication :login t))
