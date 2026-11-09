@@ -1799,6 +1799,46 @@ Files that already exist in DESTINATION are skipped."
     ;;([remap describe-variable] . counsel-describe-variable)
     ([remap describe-key] . helpful-key))
 
+  ;; Contextual documentation in Org; definition navigation stays on gd.
+  (defun am/org-context-help ()
+    "Describe the symbol or Org context at point.
+Use Helpful when available, and offer symbol completion as a fallback."
+    (interactive)
+    (require 'org)
+    (let* ((context (org-element-context))
+           (type (org-element-type context))
+           (name (if (memq type '(code verbatim))
+                     (org-element-property :value context)
+                   (thing-at-point 'symbol t)))
+           (symbol (and name (intern-soft name))))
+      (cond
+       ((org-in-src-block-p)
+        (org-babel-do-in-edit-buffer
+          (call-interactively
+           (if (fboundp 'evil-lookup) #'evil-lookup #'describe-symbol))))
+       ((eq type 'link)
+        (with-help-window (help-buffer)
+          (princ (format "Org link\n\nType: %s\nTarget: %s\n\nUse C-c C-o to open this link."
+                         (org-element-property :type context)
+                         (org-element-property :raw-link context)))))
+       ((and symbol (fboundp symbol))
+        (if (require 'helpful nil t)
+            (helpful-callable symbol)
+          (describe-function symbol)))
+       ((and symbol (boundp symbol))
+        (if (require 'helpful nil t)
+            (helpful-variable symbol)
+          (describe-variable symbol)))
+       ((memq type '(keyword planning))
+        (org-info))
+       (t
+        (call-interactively
+         (if (require 'helpful nil t) #'helpful-symbol #'describe-symbol))))))
+
+  (with-eval-after-load 'evil
+    (with-eval-after-load 'org
+      (evil-define-key 'normal org-mode-map (kbd "K") #'am/org-context-help)))
+
   (use-package magit)
   (use-package transient) ;; for magit
   (use-package vterm

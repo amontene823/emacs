@@ -1507,125 +1507,165 @@ Files that already exist in DESTINATION are skipped."
                (plist-get result :missing))))
 
 (use-package which-key
-  :diminish which-key-mode
-  :config
-  (setq which-key-idle-delay 0)
-  (which-key-mode))
+    :diminish which-key-mode
+    :config
+    (setq which-key-idle-delay 0)
+    (which-key-mode))
 
-(use-package helpful
-  ;;:custom
-  ;;(counsel-describe-function-function #'helpful-callable)
-  ;;(counsel-describe-variable-function #'helpful-variable)
-  :bind
-  ;;([remap describe-function] . counsel-describe-function)
-  ([remap describe-command] . helpful-command)
-  ;;([remap describe-variable] . counsel-describe-variable)
-  ([remap describe-key] . helpful-key))
+  (use-package helpful
+    ;;:custom
+    ;;(counsel-describe-function-function #'helpful-callable)
+    ;;(counsel-describe-variable-function #'helpful-variable)
+    :bind
+    ;;([remap describe-function] . counsel-describe-function)
+    ([remap describe-command] . helpful-command)
+    ;;([remap describe-variable] . counsel-describe-variable)
+    ([remap describe-key] . helpful-key))
 
-(use-package magit)
-(use-package transient) ;; for magit
-(use-package vterm
-  :bind (("C-`" . am/vterm-toggle))
-  :init
-  (defvar am/vterm-buffer-name "*am:vterm*")
-
-  (defun am/vterm-toggle ()
-    "Toggle a persistent vterm window at the bottom of the frame."
+  ;; Contextual documentation in Org; definition navigation stays on gd.
+  (defun am/org-context-help ()
+    "Describe the symbol or Org context at point.
+Use Helpful when available, and offer symbol completion as a fallback."
     (interactive)
-    (let* ((buffer (get-buffer am/vterm-buffer-name))
-           (window (and buffer (get-buffer-window buffer nil))))
-      (if (window-live-p window)
-          (delete-window window)
-        (let ((default-directory
-               (or (when-let* ((project (project-current nil)))
-                     (project-root project))
-                   default-directory)))
-          (unless (buffer-live-p buffer)
-            (require 'vterm)
-            (setq buffer (get-buffer-create am/vterm-buffer-name))
-            (with-current-buffer buffer
-              (vterm-mode)))
-          (select-window
-           (display-buffer-in-side-window
-            buffer
-            '((side . bottom)
-              (slot . -1)
-              (window-height . 10)))))))))
+    (require 'org)
+    (let* ((context (org-element-context))
+           (type (org-element-type context))
+           (name (if (memq type '(code verbatim))
+                     (org-element-property :value context)
+                   (thing-at-point 'symbol t)))
+           (symbol (and name (intern-soft name))))
+      (cond
+       ((org-in-src-block-p)
+        (org-babel-do-in-edit-buffer
+          (call-interactively
+           (if (fboundp 'evil-lookup) #'evil-lookup #'describe-symbol))))
+       ((eq type 'link)
+        (with-help-window (help-buffer)
+          (princ (format "Org link\n\nType: %s\nTarget: %s\n\nUse C-c C-o to open this link."
+                         (org-element-property :type context)
+                         (org-element-property :raw-link context)))))
+       ((and symbol (fboundp symbol))
+        (if (require 'helpful nil t)
+            (helpful-callable symbol)
+          (describe-function symbol)))
+       ((and symbol (boundp symbol))
+        (if (require 'helpful nil t)
+            (helpful-variable symbol)
+          (describe-variable symbol)))
+       ((memq type '(keyword planning))
+        (org-info))
+       (t
+        (call-interactively
+         (if (require 'helpful nil t) #'helpful-symbol #'describe-symbol))))))
 
-  (defun am/vterm-open ()
-    "Open the persistent vterm window at the bottom of the frame."
-    (let ((buffer (get-buffer am/vterm-buffer-name)))
-      (unless (buffer-live-p buffer)
-        (require 'vterm)
-        (setq buffer (get-buffer-create am/vterm-buffer-name))
-        (with-current-buffer buffer
-          (vterm-mode)))
-      (select-window
-       (display-buffer-in-side-window
-        buffer
-        '((side . bottom)
-          (slot . -1)
-          (window-height . 10))))))
+  (with-eval-after-load 'evil
+    (with-eval-after-load 'org
+      (evil-define-key 'normal org-mode-map (kbd "K") #'am/org-context-help)))
 
-  (defun am/rclone-copy-references ()
-    "Run the references rclone copy command in the persistent vterm window."
-    (interactive)
-    (am/vterm-open)
-    (vterm-send-string
-     "rclone copy ~/references dropbox:references --filter-from ~/references/rclone-ignore.txt -P")
-    (vterm-send-return))
+  (use-package magit)
+  (use-package transient) ;; for magit
+  (use-package vterm
+    :bind (("C-`" . am/vterm-toggle))
+    :init
+    (defvar am/vterm-buffer-name "*am:vterm*")
 
-  (defun am/project-ide-toggle ()
-    "Toggle Treemacs and a project-specific vterm for the current project."
-    (interactive)
-    (require 'projectile)
-    (require 'treemacs)
-    (require 'vterm)
-    (let* ((project-root (projectile-acquire-root))
-           (vterm-buffer-name
-            (projectile-generate-process-name "vterm" nil project-root))
-           (vterm-buffer (get-buffer vterm-buffer-name))
-           (vterm-window (and vterm-buffer
-                              (get-buffer-window vterm-buffer nil)))
-           (treemacs-window (treemacs-get-local-window)))
-      (if (and (window-live-p treemacs-window)
-               (window-live-p vterm-window))
-          (progn
-            (delete-window vterm-window)
-            (delete-window treemacs-window))
-        (treemacs-add-and-display-current-project)
-        (unless (buffer-live-p vterm-buffer)
-          (setq vterm-buffer (get-buffer-create vterm-buffer-name))
-          (with-current-buffer vterm-buffer
-            (setq-local default-directory project-root)
+    (defun am/vterm-toggle ()
+      "Toggle a persistent vterm window at the bottom of the frame."
+      (interactive)
+      (let* ((buffer (get-buffer am/vterm-buffer-name))
+             (window (and buffer (get-buffer-window buffer nil))))
+        (if (window-live-p window)
+            (delete-window window)
+          (let ((default-directory
+                 (or (when-let* ((project (project-current nil)))
+                       (project-root project))
+                     default-directory)))
+            (unless (buffer-live-p buffer)
+              (require 'vterm)
+              (setq buffer (get-buffer-create am/vterm-buffer-name))
+              (with-current-buffer buffer
+                (vterm-mode)))
+            (select-window
+             (display-buffer-in-side-window
+              buffer
+              '((side . bottom)
+                (slot . -1)
+                (window-height . 10)))))))))
+
+    (defun am/vterm-open ()
+      "Open the persistent vterm window at the bottom of the frame."
+      (let ((buffer (get-buffer am/vterm-buffer-name)))
+        (unless (buffer-live-p buffer)
+          (require 'vterm)
+          (setq buffer (get-buffer-create am/vterm-buffer-name))
+          (with-current-buffer buffer
             (vterm-mode)))
         (select-window
          (display-buffer-in-side-window
-          vterm-buffer
+          buffer
           '((side . bottom)
             (slot . -1)
-            (window-height . 10)))))))
-(use-package org-download
-  :config
-  (setq org-download-method 'attach)
-  ;; (setq org-download-screenshot-method "gnome-screenshot -a -f %s")  ; Set the method for screenshot
-  (setq org-download-screenshot-method "grim -g \"$(slurp)\" %s")
-  (add-hook 'dired-mode-hook 'org-download-enable) ;Enable org-download in dired-mode
-  (org-download-enable))
+            (window-height . 10))))))
 
-(use-package org-mac-image-paste
-  :straight (org-mac-image-paste :type git :host github :repo "jdtsmith/org-mac-image-paste")
-  :if (eq window-system 'mac)
-  :config
-  (org-mac-image-paste-mode 1)
-  ;; Optional: You can bind the paste image function to a key if desired
-  (define-key org-mode-map (kbd "C-c C-x p") #'org-mac-image-paste)
-  )
+    (defun am/rclone-copy-references ()
+      "Run the references rclone copy command in the persistent vterm window."
+      (interactive)
+      (am/vterm-open)
+      (vterm-send-string
+       "rclone copy ~/references dropbox:references --filter-from ~/references/rclone-ignore.txt -P")
+      (vterm-send-return))
 
-;; Persist history over Emacs restarts. Vertico sorts by history position.
-(use-package savehist
-  :init
-  (savehist-mode))
+    (defun am/project-ide-toggle ()
+      "Toggle Treemacs and a project-specific vterm for the current project."
+      (interactive)
+      (require 'projectile)
+      (require 'treemacs)
+      (require 'vterm)
+      (let* ((project-root (projectile-acquire-root))
+             (vterm-buffer-name
+              (projectile-generate-process-name "vterm" nil project-root))
+             (vterm-buffer (get-buffer vterm-buffer-name))
+             (vterm-window (and vterm-buffer
+                                (get-buffer-window vterm-buffer nil)))
+             (treemacs-window (treemacs-get-local-window)))
+        (if (and (window-live-p treemacs-window)
+                 (window-live-p vterm-window))
+            (progn
+              (delete-window vterm-window)
+              (delete-window treemacs-window))
+          (treemacs-add-and-display-current-project)
+          (unless (buffer-live-p vterm-buffer)
+            (setq vterm-buffer (get-buffer-create vterm-buffer-name))
+            (with-current-buffer vterm-buffer
+              (setq-local default-directory project-root)
+              (vterm-mode)))
+          (select-window
+           (display-buffer-in-side-window
+            vterm-buffer
+            '((side . bottom)
+              (slot . -1)
+              (window-height . 10)))))))
+  (use-package org-download
+    :config
+    (setq org-download-method 'attach)
+    ;; (setq org-download-screenshot-method "gnome-screenshot -a -f %s")  ; Set the method for screenshot
+    (setq org-download-screenshot-method "grim -g \"$(slurp)\" %s")
+    (add-hook 'dired-mode-hook 'org-download-enable) ;Enable org-download in dired-mode
+    (org-download-enable))
+
+  (use-package org-mac-image-paste
+    :straight (org-mac-image-paste :type git :host github :repo "jdtsmith/org-mac-image-paste")
+    :if (eq window-system 'mac)
+    :config
+    (org-mac-image-paste-mode 1)
+    ;; Optional: You can bind the paste image function to a key if desired
+    (define-key org-mode-map (kbd "C-c C-x p") #'org-mac-image-paste)
+    )
+
+  ;; Persist history over Emacs restarts. Vertico sorts by history position.
+  (use-package savehist
+    :init
+    (savehist-mode))
 
 (when (eq system-type 'darwin)
   (defun am/darwin-open-in-finder (directory _link)
