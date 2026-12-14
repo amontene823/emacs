@@ -364,6 +364,27 @@
   (setq agent-shell-write-inhibit-minor-modes
         '(aggressive-indent-mode))
 
+  (defun am/agent-shell--should-auto-scroll-p (original)
+    "Use cached window bounds for agent-shell, otherwise call ORIGINAL.
+Avoid forcing redisplay from ACP callbacks: on Emacs 31 this can hang
+in jit-lock immediately after selecting a session to resume."
+    (if (derived-mode-p 'agent-shell-mode 'agent-shell-viewport-view-mode)
+        (and (eobp)
+             (cl-every
+              (lambda (window)
+                ;; Leave UPDATE nil so this never forces redisplay.
+                (let ((end (window-end window)))
+                  (or (null end)
+                      (>= end (point-max))
+                      ;; Redisplay may omit the final newline from window-end.
+                      (and (= end (1- (point-max)))
+                           (eq (char-before (point-max)) ?\n)))))
+              (get-buffer-window-list nil 'no-mini)))
+      (funcall original)))
+
+  (advice-add 'shell-maker--should-auto-scroll-p :around
+              #'am/agent-shell--should-auto-scroll-p)
+
   (with-eval-after-load 'evil
     (evil-define-key 'insert agent-shell-mode-map (kbd "RET") #'newline)
     (evil-define-key 'normal agent-shell-mode-map (kbd "RET") #'comint-send-input))
@@ -975,6 +996,7 @@
   ;; (org-src-mode-hook . company-mode)
   :config
   (require 'org-attach)
+  (require 'crm)
   (setq org-image-actual-width nil
         org-adapt-indentation t
         org-startup-indented t
@@ -987,8 +1009,68 @@
   ;; '((heading . nil)
   ;; (plain-list-item . auto)))
   (setq org-todo-keywords
-        '((sequence "TODO(t)" "IN-PROGRESS(i)" "WAITING(w)" "ORDERED(o)" "|" "DONE(d)" "CANCELLED(c)" "RECEIVED(r)")))
+        '((sequence "TODO(t)" "IN-PROGRESS(i)" "WAITING(w)" "ORDERED(o)" "|" "DONE(d)" "CANCELLED(c)" "RECEIVED(r)"))
+        org-log-done 'time)
   (setq org-hierarchical-todo-statistics nil)
+
+  (defvar am/org-people-history nil
+    "Minibuffer history for comma-separated Org people properties.")
+
+  (defun am/org-people--split (value)
+    "Split VALUE into trimmed names, deduplicating without regard to case."
+    (let ((seen (make-hash-table :test #'equal)) names)
+      (dolist (name (split-string (or value "") "[,;]" t "[ \t\n\r]+"))
+        (unless (gethash (downcase name) seen)
+          (puthash (downcase name) t seen)
+          (push name names)))
+      (nreverse names)))
+
+  (defun am/org-people--candidates ()
+    "Collect individual OWNER and ATTENDEES names from the entire buffer."
+    (let ((seen (make-hash-table :test #'equal)) names)
+      (org-with-wide-buffer
+       (org-map-entries
+        (lambda ()
+          (dolist (property '("OWNER" "ATTENDEES"))
+            (dolist (name (am/org-people--split (org-entry-get nil property)))
+              (unless (gethash (downcase name) seen)
+                (puthash (downcase name) t seen)
+                (push name names)))))
+        nil nil))
+      (sort names #'string-lessp)))
+
+  (defun am/org-people--set-property (property)
+    "Edit PROPERTY on the current heading with individual-name completion."
+    (unless (derived-mode-p 'org-mode)
+      (user-error "This command requires an Org buffer"))
+    (barf-if-buffer-read-only)
+    (save-excursion
+      (org-back-to-heading t)
+      (let* ((existing (am/org-people--split (org-entry-get nil property)))
+             (crm-separator "[ \t]*[,;][ \t]*")
+             (completion-ignore-case t)
+             (selected
+              (completing-read-multiple
+               (format "%s (comma-separated): " (capitalize property))
+               (am/org-people--candidates) nil nil
+               (mapconcat #'identity existing ", ") 'am/org-people-history))
+             (names (am/org-people--split (mapconcat #'identity selected ","))))
+        (if names
+            (org-entry-put nil property (mapconcat #'identity names ", "))
+          (org-entry-delete nil property)))))
+
+  (defun am/org-set-attendees ()
+    "Set ATTENDEES on the current heading using comma-separated completion."
+    (interactive)
+    (am/org-people--set-property "ATTENDEES"))
+
+  (defun am/org-set-owners ()
+    "Set OWNER on the current heading using comma-separated completion."
+    (interactive)
+    (am/org-people--set-property "OWNER"))
+
+  (define-key org-mode-map (kbd "C-c o a") #'am/org-set-attendees)
+  (define-key org-mode-map (kbd "C-c o o") #'am/org-set-owners)
 
   (defvar am/org-dashboard-summary--updating nil
     "Non-nil while updating a dashboard summary TODO state.")
@@ -1161,13 +1243,21 @@
   :after org)
 
 (use-package org-roam
+  :preface
+  (defun am/org-roam-node-find-file (&optional other-window)
+    "Find an Org-roam file-level node, optionally in OTHER-WINDOW."
+    (interactive "P")
+    (require 'org-roam)
+    (org-roam-node-find
+     other-window nil
+     (lambda (node) (zerop (org-roam-node-level node)))))
   :init
   (setq org-roam-vs-ack t)
   :custom
   (org-roam-directory (file-truename "~/org/roam/"))
   (org-roam-completion-everywhere t)
   :bind (("C-c n l" . org-roam-buffer-toggle)
-         ("C-c n f" . org-roam-node-find)
+          ("C-c n f" . am/org-roam-node-find-file)
          ("C-c n i" . org-roam-node-insert)
          :map org-mode-map
          ("C-M-i" . completion-at-point))
@@ -1564,6 +1654,7 @@ Use Helpful when available, and offer symbol completion as a fallback."
 
   (use-package magit)
   (use-package transient) ;; for magit
+  (load (expand-file-name "lisp/am-references-sync.el" user-emacs-directory) nil 'nomessage)
   (use-package vterm
     :bind (("C-`" . am/vterm-toggle))
     :init
@@ -1606,14 +1697,6 @@ Use Helpful when available, and offer symbol completion as a fallback."
           '((side . bottom)
             (slot . -1)
             (window-height . 10))))))
-
-    (defun am/rclone-copy-references ()
-      "Run the references rclone copy command in the persistent vterm window."
-      (interactive)
-      (am/vterm-open)
-      (vterm-send-string
-       "rclone copy ~/references dropbox:references --filter-from ~/references/rclone-ignore.txt -P")
-      (vterm-send-return))
 
     (defun am/project-ide-toggle ()
       "Toggle Treemacs and a project-specific vterm for the current project."
@@ -1890,7 +1973,8 @@ Use Helpful when available, and offer symbol completion as a fallback."
     "f"  '(:ignore f :which-key "Files")
     "fr" '(consult-recent-file :which-key "Recent Files")
     "ff" '(find-file :which-key "Find File")
-    "fc" '(am/rclone-copy-references :which-key "Copy References")
+    "fc" '(am/references-sync :which-key "Sync References")
+    "fC" '(am/references-sync-preview :which-key "Preview References Sync")
 
     "p"  '(:ignore p :which-key "Project")
     "pp" '(projectile-switch-project :which-key "Switch Project")
@@ -1917,8 +2001,10 @@ Use Helpful when available, and offer symbol completion as a fallback."
     "lg" '(pdf-sync-forward-search :which-key "source-to-pdf")
 
     "o"  '(:ignore o :which-key "org")
+    "oa" '(am/org-set-attendees :which-key "Set Attendees")
+    "oo" '(am/org-set-owners :which-key "Set Owners")
     "ot" '(org-babel-tangle :which-key "Tangle")
-    "of" '(org-roam-node-find :which-key "Find Node")
+    "of" '(am/org-roam-node-find-file :which-key "Find Node")
     "od" '(org-toggle-inline-images :which-key "Toggle Images")
     "or" '(org-mac-image-paste-refresh-this-node :which-key "Refresh Images")
     "oe" '(org-edit-special :which-key "org Edit Special")

@@ -1,0 +1,18 @@
+# macOS metadata
+- .DS_Store
+- ._*
+
+# Windows alternate-stream metadata stored as separate cloud objects
+- *:Zone.Identifier
+- *:Avecto.Zone.Identifier
+- *:PG$Secure
+
+# Office locks and editor temporary files
+- .~lock.*#
+- .~lock*
+- *~
+- *.swp
+- #*#
+
+# Legacy rclone filter bookkeeping
+- rclone-ignore.txt.md5
