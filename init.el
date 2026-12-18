@@ -1806,6 +1806,12 @@ Use Helpful when available, and offer symbol completion as a fallback."
           (delete-file temp-file))))
     target-file)
 
+  ;; Prefer the Windows clipboard when WSL has wl-paste but no Wayland socket.
+  (with-eval-after-load 'agent-shell
+    (add-to-list 'agent-shell-clipboard-image-handlers
+                 '((:command . "win-paste-image")
+                   (:save . my-org--paste-windows-clipboard-image))))
+
   (defvar my-org-pasted-image-width 600
     "Default pixel width for images pasted into Org buffers.")
 
